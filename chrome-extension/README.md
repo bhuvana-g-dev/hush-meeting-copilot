@@ -105,12 +105,13 @@ Click **⏹ Stop Capture** in the popup when done.
 
 ### Backend URL
 
-The default backend URL is `http://localhost:8501`. To change it:
+The default backend is the hosted instance, `https://hush-meeting-copilot.onrender.com`. To use a local server instead (`http://localhost:8501`):
 
 1. Open the extension popup
-2. Scroll to **Settings** section
-3. Enter your backend URL (e.g., for deployed instance)
-4. Click **Save Settings**
+2. Enter the backend URL in the **Backend URL** field
+3. Click **Save URL** and accept Chrome's permission prompt for that host
+
+If the backend is unreachable or slow (a free Render instance can take a while to wake up), the extension falls back to a conservative local keyword check for 30 seconds before trying the backend again. It only raises alerts when a meeting goal is set.
 
 ### Advanced Settings
 

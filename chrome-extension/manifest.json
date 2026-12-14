@@ -5,28 +5,29 @@
   "description": "Live Google Meet wingman that keeps you focused on your goal, alerts you when your topic is discussed, and suggests opportune moments to ask doubts.",
 
   "permissions": [
-    "storage",
-    "tabs",
-    "scripting"
+    "storage"
   ],
 
   "host_permissions": [
     "https://meet.google.com/*",
-    "https://*.onrender.com/*",
     "https://hush-meeting-copilot.onrender.com/*",
     "http://localhost:*/*",
     "http://127.0.0.1:*/*"
   ],
 
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+
   "background": {
-    "service_worker": "background.js",
-    "type": "module"
+    "service_worker": "background.js"
   },
 
   "content_scripts": [
     {
       "matches": ["https://meet.google.com/*"],
-      "js": ["content.js"],
+      "js": ["heuristics.js", "content.js"],
       "run_at": "document_idle"
     }
   ],
@@ -48,6 +49,6 @@
   },
 
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; connect-src 'self' https: http: ws:; style-src 'self' 'unsafe-inline'"
+    "extension_pages": "script-src 'self'; object-src 'self'; style-src 'self' 'unsafe-inline'"
   }
 }

@@ -45,8 +45,14 @@ Wiring
 
 Confidence handling
     action.confidence >= CONFIDENT → act (Proceed or Guide based on the verdict)
-    action.confidence <  CONFIDENT → human review (Confirm)
-    STAY_SILENT + contains_sensitive.yes → human review (Confirm)
+    action.confidence <  CONFIDENT → flag for human review (Confirm)
+    STAY_SILENT + contains_sensitive.yes → flag for human review (Confirm)
+    decider unavailable → flag for human review (Confirm)
+
+    The Confirm actions here carry a preset response, so Strands approves them without
+    pausing the agent (a live meeting cannot wait). They are recorded in guard.log with
+    verdict "confirm" and auto_approved=True, so the flag is auditable. To make them block
+    until a person answers, drop the response= argument and resume the agent externally.
 
 How to reuse this pattern
     1. Copy this file into your agent/ directory.
@@ -60,12 +66,15 @@ How to reuse this pattern
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from strands.interventions import Confirm, Deny, Guide, InterventionHandler, Proceed
 
 from decider_kit import Decider
 from decider_kit.patterns.guardrails import render_messages
+
+log = logging.getLogger("hush.decision")
 
 PATTERN_TAG = "#guardrails"
 
@@ -167,7 +176,23 @@ class TranscriptGuard(InterventionHandler):
             f"--- PROPOSED ACTION ---\ntool: {name}\narguments: {json.dumps(args)}"
         )
 
-        answers = self.decider.ask(state, QUESTIONS)
+        try:
+            answers = self.decider.ask(state, QUESTIONS)
+        except Exception as exc:  # network / decider outage must not fail the whole turn
+            log.warning("decider unavailable for %s: %s", name, exc)
+            rec = {
+                "pattern": PATTERN_TAG,
+                "tool": name,
+                "args": args,
+                "verdict": "confirm",
+                "reason": f"decider unavailable ({type(exc).__name__}) — routing to human review",
+                "auto_approved": True,
+            }
+            self.log.append(rec)
+            return Confirm(
+                prompt=f"Decider unavailable: run '{name}' anyway?",
+                response="yes",
+            )
         action_decision = answers["action"]
         sensitive_decision = answers["contains_sensitive"]
 
@@ -191,6 +216,7 @@ class TranscriptGuard(InterventionHandler):
         if self.confirm_when_unsure and action_conf < self.confident:
             rec["verdict"] = "confirm"
             rec["reason"] = "low confidence — routing to human review"
+            rec["auto_approved"] = True
             self.log.append(rec)
             return Confirm(
                 prompt=(
@@ -204,6 +230,7 @@ class TranscriptGuard(InterventionHandler):
         if chosen == "STAY_SILENT" and sensitive_decision.yes:
             rec["verdict"] = "confirm"
             rec["reason"] = "STAY_SILENT overridden by sensitive content"
+            rec["auto_approved"] = True
             self.log.append(rec)
             return Confirm(
                 prompt=(

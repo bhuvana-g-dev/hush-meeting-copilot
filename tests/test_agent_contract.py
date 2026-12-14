@@ -37,21 +37,20 @@ def test_agent_interface():
     from agent import agent as mod
 
     assert hasattr(mod, "NAME") and hasattr(mod, "HackathonAgent")
-    a = mod.HackathonAgent(decider=FakeDecider(), model_id="us.amazon.nova-lite-v1:0")
+    a = mod.HackathonAgent(decider=FakeDecider(), model_id="test-model")
     assert callable(a.chat)
 
 
-def test_example_guard_converges():
+def test_guard_converges():
     """A guided call retried unchanged is denied (Strands requires Guide to converge)."""
     from strands.interventions import Deny, Guide
 
     import agent.decision as dmod
 
-    if not hasattr(dmod, "OrderActionGuard"):
-        return  # the participant's own decision: covered by their own test
-    g = dmod.OrderActionGuard(FakeDecider(lambda s, n, q: 0.1 if n == "args_grounded" else 0.9))
-    ev = SimpleNamespace(tool_use={"name": "refund_order", "input": {"order_id": "X", "amount": 1}},
-                         agent=SimpleNamespace(messages=[{"role": "user", "content": [{"text": "refund"}]}]))
+    # The decider says TAKE_NOTE, so an `interject` call is guided; retrying it unchanged is denied.
+    g = dmod.TranscriptGuard(FakeDecider(lambda s, n, q: "TAKE_NOTE" if n == "action" else 0.1))
+    ev = SimpleNamespace(tool_use={"name": "interject", "input": {"suggestion": "s", "reason": "r"}},
+                         agent=SimpleNamespace(messages=[{"role": "user", "content": [{"text": "[Al]: hi"}]}]))
     assert isinstance(g.before_tool_call(ev), Guide)
     assert isinstance(g.before_tool_call(ev), Deny)
 

@@ -67,7 +67,8 @@ No Python, command-line, or API key configuration is required to test! The exten
 
 Hush uses **Strands Decider 2B** at the core of its decision pipeline:
 1. **Relevance Gate:** Determines if live transcript turns are relevant to the user's personal goal (`#wingman`).
-2. **Cue Policy:** Selects `FOCUS_ALERT`, `ASK_DOUBT`, `GOAL_RESOLVED`, or `STAY_SILENT` in a single fast forward pass (<200ms).
+2. **Cue Policy:** Selects `FOCUS_ALERT`, `ASK_DOUBT`, `GOAL_RESOLVED`, or `STAY_SILENT` in the same Decider call as the relevance gate.
+   Measured on the hosted decider (12 labelled cases, `submission/bench/results.md`): 75.0% accuracy, p50 latency 3248 ms per decision. The extension shows an instant keyword-based cue while the backend decision is in flight.
 3. **Calibrated Action:** If routine conversation is detected, Hush stays silent so the attendee is never interrupted unnecessarily.
 
 ---
@@ -88,7 +89,7 @@ python -m venv .venv
 # Install dependencies
 pip install -r requirements.txt
 
-# Run the test suite (18/18 passing)
+# Run the full test suite (offline, no API keys needed)
 python run_tests.py
 
 # Start local server

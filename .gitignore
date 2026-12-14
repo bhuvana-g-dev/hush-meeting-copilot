@@ -19,3 +19,5 @@ submission/article/*.html
 submission/deployment.json
 .demo.*
 dist/
+test_out.txt
+node_modules/

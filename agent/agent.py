@@ -1,9 +1,10 @@
 """Hush: an AI meeting copilot powered by Strands Decider 2B.
 
-The agent's conversational part runs through Amazon Bedrock (Amazon Nova Pro by default).
-Before every visible action — interjecting with a suggestion or taking a note — Strands
-Decider 2B reads the latest transcript segment and chooses INTERJECT, TAKE_NOTE, or
-STAY_SILENT.  Low-confidence choices go to human review rather than acting automatically.
+The agent's conversational part runs through Amazon Bedrock (the model comes from the
+BEDROCK_MODEL_ID setting). Before every visible action — interjecting with a suggestion or
+taking a note — Strands Decider 2B reads the latest transcript segment and chooses
+INTERJECT, TAKE_NOTE, or STAY_SILENT. Low-confidence choices are flagged for human review
+rather than acting silently.
 
     from agent.agent import HackathonAgent
     out = HackathonAgent().chat(
@@ -18,7 +19,12 @@ recorder, and the AWS AgentCore deployment all use it unchanged.
 
 from __future__ import annotations
 
+import logging
+import os
+import re
+import threading
 import time
+from collections import OrderedDict
 from typing import Any
 
 from strands import Agent
@@ -28,8 +34,14 @@ from decider_kit.llm import agent_model, default_model_id, image_blocks, strip_t
 
 from .decision import TranscriptGuard
 from .tools import TOOLS
+from .transcript import DEFAULT_SPEAKER, contains_any, parse_turns
+
+log = logging.getLogger("hush.agent")
 
 NAME = "Hush: AI meeting copilot"
+
+# Strands agents kept in memory, least recently used evicted first.
+MAX_SESSIONS = 64
 
 SYSTEM_PROMPT = """You are Hush, an AI meeting copilot. You listen to live meeting transcripts
 and help participants by:
@@ -49,6 +61,121 @@ Guidelines:
 - Every interject or take_note action is checked by Strands Decider 2B before it runs."""
 
 
+# ───────────────────────────────────────────────── wingman helpers ─────
+
+_QUESTION_KEYWORDS = ["question", "doubt", "what do you think", "any thoughts", "makes sense", "pause"]
+_ACTION_KEYWORDS = ["need to", "must", "will deploy", "deadline", "action item", "todo",
+                    "make sure to", "by tomorrow", "by friday", "deliver", "ship"]
+_DECISION_KEYWORDS = ["decided", "agreed", "conclusion", "we should use", "recommended",
+                      "the rule is", "important", "remember that"]
+_MIN_NOTE_CHARS = 12
+_SNIPPET_CHARS = 70
+_GOAL_PREFIX = re.compile(r"^\s*(ask about|learn about|learn)\b[\s:,-]*", re.IGNORECASE)
+
+_WINGMAN_FIELDS_SILENT: dict[str, Any] = {
+    "wake_up_summary": "",
+    "suggested_doubt": "",
+    "doubt_tip": "",
+    "suggested_questions": [],
+    "extracted_notes": [],
+    "decisions": [],
+}
+
+
+def _silent_result(reason: str, *, goal_relevance: str = "NONE", goal_status: str = "pending") -> dict[str, Any]:
+    """A STAY_SILENT wingman result in the full response shape."""
+    return {
+        "nudge_type": "STAY_SILENT",
+        "goal_relevance": goal_relevance,
+        "speaker": DEFAULT_SPEAKER,
+        "reason": reason,
+        "goal_status": goal_status,
+        **{k: (list(v) if isinstance(v, list) else v) for k, v in _WINGMAN_FIELDS_SILENT.items()},
+    }
+
+
+def _goal_words(goal: str) -> list[str]:
+    """Distinct lowercase words of the goal longer than three characters."""
+    return list(dict.fromkeys(w.lower() for w in re.findall(r"\w+", goal) if len(w) > 3))
+
+
+def _topic_subject(goal: str) -> str:
+    """The goal without a leading 'Ask about' / 'Learn (about)' lead-in."""
+    return _GOAL_PREFIX.sub("", goal).strip() or goal
+
+
+def _truncate(text: str, limit: int = _SNIPPET_CHARS) -> str:
+    return text[:limit] + ("..." if len(text) > limit else "")
+
+
+def _heuristic_cue(segment: str, goal_words: list[str]) -> tuple[bool, str]:
+    """Keyword stand-in used only when the decider is unreachable. Returns (is_relevant, cue)."""
+    lower = segment.lower()
+    if not any(w in lower for w in goal_words):
+        return False, "STAY_SILENT"
+    if "?" in lower or contains_any(lower, _QUESTION_KEYWORDS):
+        return True, "ASK_DOUBT"
+    return True, "FOCUS_ALERT"
+
+
+def _cue_content(cue: str, speaker: str, quote: str, goal: str) -> dict[str, Any]:
+    """The human-facing text for a cue (summary, suggested doubts, reason)."""
+    snippet = _truncate(quote)
+    topic = _topic_subject(goal)
+
+    if cue == "FOCUS_ALERT":
+        return {
+            "wake_up_summary": f"{speaker} just brought up your topic: \"{snippet}\"",
+            "reason": f"Context Alert: '{goal}' is now being actively discussed.",
+        }
+    if cue == "ASK_DOUBT":
+        return {
+            "wake_up_summary": f"{speaker} concluded explanation: \"{snippet}\"",
+            "suggested_doubt": f"Regarding {topic}, could you clarify the best approach or next steps for {snippet}?",
+            "suggested_questions": [
+                f"{speaker}, could you give a practical example of how {topic} is applied in production?",
+                f"Are there any common pitfalls or prerequisites we should be careful of with {topic}?",
+                f"How does this impact the overall timeline and architecture for our {topic} goal?",
+            ],
+            "doubt_tip": ("Don't hesitate to ask! The speaker just concluded their point. Asking now "
+                          "shows active participation and clarifies doubts before moving forward."),
+            "reason": f"Opportune moment to ask doubt: {speaker} paused or concluded this explanation.",
+        }
+    if cue == "GOAL_RESOLVED":
+        return {
+            "wake_up_summary": f"{speaker} covered key details: \"{snippet}\"",
+            "reason": f"Resolution detected: details relating to '{goal}' were addressed.",
+        }
+    return {}
+
+
+def _extract_notes(
+    turns: list[tuple[str | None, str]],
+    fallback_speaker: str,
+    is_relevant: bool,
+    goal_words: list[str],
+) -> list[dict[str, str]]:
+    """Pull action items, decisions and goal-related concepts out of the segment's turns."""
+    notes: list[dict[str, str]] = []
+    for speaker, body in turns:
+        if len(body) < _MIN_NOTE_CHARS:
+            continue
+        lower = body.lower()
+        if contains_any(lower, _ACTION_KEYWORDS):
+            category, icon = "Action Item", "action"
+        elif contains_any(lower, _DECISION_KEYWORDS):
+            category, icon = "Decision", "decision"
+        elif is_relevant and any(w in lower for w in goal_words):
+            category, icon = "Core Concept", "concept"
+        else:
+            continue
+        notes.append({"category": category, "icon": icon, "text": body,
+                      "speaker": speaker or fallback_speaker})
+    return notes
+
+
+# ─────────────────────────────────────────────────────── the agent ─────
+
 class HackathonAgent:
     """One Strands agent per session, with the Hush guardrails pattern wired in."""
 
@@ -58,16 +185,19 @@ class HackathonAgent:
         model_id: str | None = None,
         eager: bool | None = None,
     ) -> None:
-        import os
-
         self.decider = decider or Decider()
-        # eager is accepted for API compatibility with the kit demo infrastructure.
+        # `eager` is part of the kit's agent contract (demos pass it). Hush does not change
+        # behaviour with it; it is only echoed back in chat() results.
         self.eager = eager if eager is not None else os.environ.get("DEMO_EAGER") == "1"
         self.model_id = model_id or default_model_id()
-        self.sessions: dict[str, tuple[Agent, TranscriptGuard]] = {}
+        self.sessions: OrderedDict[str, tuple[Agent, TranscriptGuard]] = OrderedDict()
+        self._lock = threading.Lock()
 
     def _session(self, session_id: str) -> tuple[Agent, TranscriptGuard]:
-        if session_id not in self.sessions:
+        with self._lock:
+            if session_id in self.sessions:
+                self.sessions.move_to_end(session_id)
+                return self.sessions[session_id]
             guard = TranscriptGuard(self.decider)
             agent = Agent(
                 model=agent_model(self.model_id),
@@ -77,7 +207,9 @@ class HackathonAgent:
                 callback_handler=None,
             )
             self.sessions[session_id] = (agent, guard)
-        return self.sessions[session_id]
+            while len(self.sessions) > MAX_SESSIONS:
+                self.sessions.popitem(last=False)
+            return agent, guard
 
     def chat(
         self,
@@ -103,6 +235,49 @@ class HackathonAgent:
             "eager": self.eager,
         }
 
+    def _decide_cue(self, state: str, goal: str, segment: str, goal_words: list[str]) -> tuple[bool, str, list[dict[str, Any]], str]:
+        """Ask Strands Decider 2B for relevance and cue; fall back to keywords if it is unreachable.
+
+        Returns (is_relevant, cue, decision_records, decision_source).
+        """
+        questions = {
+            "is_goal_relevant": Decider.noul(
+                f"Does this meeting transcript relate to or touch upon the attendee's goal: '{goal}'?",
+                {
+                    "true": "the segment discusses topics directly related to the user's goal",
+                    "false": "the segment is routine or completely unrelated to the user's goal",
+                },
+            ),
+            "wingman_cue": Decider.choice(
+                f"What live wingman cue should be displayed to the attendee right now regarding their goal '{goal}'?",
+                {
+                    "FOCUS_ALERT": "the discussion just shifted to or highlights the attendee's goal; alert the user immediately so they refocus",
+                    "ASK_DOUBT": "the speaker finished making a point, paused, or invited questions, offering an opportune moment to ask a doubt",
+                    "GOAL_RESOLVED": "the key information or question the attendee wanted was answered or resolved in this turn",
+                    "STAY_SILENT": "routine conversation or not the right moment; stay silent so the attendee is not disturbed",
+                },
+            ),
+        }
+        try:
+            answers = self.decider.ask(state, questions)
+        except Exception as exc:
+            log.warning("decider unavailable, using keyword fallback: %s", exc)
+            is_rel, cue = _heuristic_cue(segment, goal_words)
+            return is_rel, cue, [], "heuristic-fallback"
+
+        rel, cue_decision = answers["is_goal_relevant"], answers["wingman_cue"]
+        # An irrelevant segment never interrupts the attendee, whatever cue was chosen.
+        cue = (cue_decision.label or "STAY_SILENT") if rel.yes else "STAY_SILENT"
+        record = {
+            "pattern": "#wingman",
+            "goal_relevant": rel.yes,
+            "goal_rel_conf": round(rel.confidence, 3),
+            "cue": cue,
+            "cue_conf": round(cue_decision.confidence, 3),
+            "decider_ms": round(self.decider.last_latency_ms or 0),
+        }
+        return rel.yes, cue, [record], "decider"
+
     def evaluate_wingman(
         self,
         segment: str,
@@ -118,174 +293,45 @@ class HackathonAgent:
         3. Was the attendee's goal resolved? (GOAL_RESOLVED)
         4. Should it stay silent to avoid distracting the attendee? (STAY_SILENT)
         5. Extracts live notes (concepts, actions, decisions) and hesitation-buster doubt cues.
-        """
-        import re
 
+        Raises ValueError when `segment` is empty.
+        """
         clean_segment = segment.strip()
         clean_goal = goal.strip()
 
         if not clean_segment:
-            return {"error": "segment is empty"}
+            raise ValueError("segment is empty")
 
         if not clean_goal:
-            return {
-                "nudge_type": "STAY_SILENT",
-                "goal_relevance": "NONE",
-                "wake_up_summary": "",
-                "suggested_doubt": "",
-                "doubt_tip": "",
-                "suggested_questions": [],
-                "extracted_notes": [],
-                "reason": "No meeting goal set. Enter your aim to activate personal alerts and doubt suggestions.",
-                "goal_status": "pending",
-                "decisions": [],
-            }
+            return _silent_result(
+                "No meeting goal set. Enter your aim to activate personal alerts and doubt suggestions.")
 
-        # Format state for Strands Decider 2B
         state = (
             f"Attendee Goal: {clean_goal}\n\n"
             f"--- LIVE MEETING TRANSCRIPT ---\n{clean_segment}\n\n"
             f"Prior Context: {context or 'None'}"
         )
+        goal_words = _goal_words(clean_goal)
+        is_rel, cue, decisions, source = self._decide_cue(state, clean_goal, clean_segment, goal_words)
 
-        wingman_qs = {
-            "is_goal_relevant": Decider.noul(
-                f"Does this meeting transcript relate to or touch upon the attendee's goal: '{clean_goal}'?",
-                {
-                    "true": "the segment discusses topics directly related to the user's goal",
-                    "false": "the segment is routine or completely unrelated to the user's goal",
-                },
-            ),
-            "wingman_cue": Decider.choice(
-                f"What live wingman cue should be displayed to the attendee right now regarding their goal '{clean_goal}'?",
-                {
-                    "FOCUS_ALERT": "the discussion just shifted to or highlights the attendee's goal; alert the user immediately so they refocus",
-                    "ASK_DOUBT": "the speaker finished making a point, paused, or invited questions, offering an opportune moment to ask a doubt",
-                    "GOAL_RESOLVED": "the key information or question the attendee wanted was answered or resolved in this turn",
-                    "STAY_SILENT": "routine conversation or not the right moment; stay silent so the attendee is not disturbed",
-                },
-            ),
-        }
+        turns = parse_turns(clean_segment)
+        tagged = [speaker for speaker, _ in turns if speaker]
+        active_speaker = tagged[-1] if tagged else DEFAULT_SPEAKER
+        quote = turns[-1][1] if turns else clean_segment
 
-        decisions_record = []
-        is_rel = False
-        cue = "STAY_SILENT"
-
-        try:
-            answers = self.decider.ask(state, wingman_qs)
-            rel_dec = answers["is_goal_relevant"]
-            cue_dec = answers["wingman_cue"]
-            is_rel = rel_dec.yes
-            raw_cue = cue_dec.label or "STAY_SILENT"
-            # If the segment is not relevant to the user's goal, stay silent so the attendee is not disturbed
-            cue = raw_cue if is_rel else "STAY_SILENT"
-            decisions_record.append({
-                "pattern": "#wingman",
-                "goal_relevant": rel_dec.yes,
-                "goal_rel_conf": round(rel_dec.confidence, 3),
-                "cue": cue,
-                "cue_conf": round(cue_dec.confidence, 3),
-                "decider_ms": round(self.decider.last_latency_ms or 0),
-            })
-        except Exception:
-            # Heuristic fallback if network/decider is unavailable
-            text_lower = clean_segment.lower()
-            goal_words = [w.lower() for w in re.findall(r"\w+", clean_goal) if len(w) > 3]
-            overlap = any(w in text_lower for w in goal_words)
-            is_rel = overlap
-            if not is_rel:
-                cue = "STAY_SILENT"
-            elif any(q in text_lower for q in ["question", "doubt", "what do you think", "any thoughts", "?", "makes sense", "pause"]):
-                cue = "ASK_DOUBT"
-            else:
-                cue = "FOCUS_ALERT"
-
-        speakers = re.findall(r"\[?([A-Za-z][A-Za-z ]{1,30})\]?:", clean_segment)
-        active_speaker = speakers[-1] if speakers else "The speaker"
-
-        # Extract the most salient utterance from the segment
-        turns = [l.strip() for l in clean_segment.splitlines() if l.strip()]
-        last_turn = turns[-1] if turns else clean_segment
-        # Strip speaker prefix if present for clean quoting
-        clean_quote = re.sub(r"^\[?[A-Za-z][A-Za-z ]{1,30}\]?:?\s*", "", last_turn).strip()
-
-        wake_up_summary = ""
-        suggested_doubt = ""
-        doubt_tip = ""
-        suggested_questions: list[str] = []
-        reason = ""
-        goal_status = "in_progress" if is_rel else "pending"
-
-        # Generate contextual doubt questions & hesitation-buster cues
-        topic_subject = clean_goal.replace("Ask about", "").replace("Learn", "").strip() or clean_goal
-        clean_quote_snippet = clean_quote[:70] + ("..." if len(clean_quote) > 70 else "")
-
-        if cue == "FOCUS_ALERT":
-            wake_up_summary = f"{active_speaker} just brought up your topic: \"{clean_quote_snippet}\""
-            reason = f"Context Alert: '{clean_goal}' is now being actively discussed."
-        elif cue == "ASK_DOUBT":
-            suggested_doubt = f"Regarding {topic_subject}, could you clarify the best approach or next steps for {clean_quote_snippet}?"
-            suggested_questions = [
-                f"{active_speaker}, could you give a practical example of how {topic_subject} is applied in production?",
-                f"Are there any common pitfalls or prerequisites we should be careful of with {topic_subject}?",
-                f"How does this impact the overall timeline and architecture for our {topic_subject} goal?",
-            ]
-            doubt_tip = "Don't hesitate to ask! The speaker just concluded their point. Asking now shows active participation and clarifies doubts before moving forward."
-            wake_up_summary = f"{active_speaker} concluded explanation: \"{clean_quote_snippet}\""
-            reason = f"Opportune moment to ask doubt: {active_speaker} paused or concluded this explanation."
-        elif cue == "GOAL_RESOLVED":
-            wake_up_summary = f"{active_speaker} covered key details: \"{clean_quote_snippet}\""
-            reason = f"Resolution detected: details relating to '{clean_goal}' were addressed."
-            goal_status = "resolved"
-
-        # ── Live Auto-Notes Extraction ────────────────────────────────────
-        extracted_notes = []
-        for line in turns:
-            sp = re.findall(r"^\[?([A-Za-z][A-Za-z ]{1,30})\]?:?\s*", line)
-            sp_name = sp[0] if sp else active_speaker
-            line_body = re.sub(r"^\[?[A-Za-z][A-Za-z ]{1,30}\]?:?\s*", "", line).strip()
-            if not line_body or len(line_body) < 12:
-                continue
-
-            lower_line = line_body.lower()
-            # 1. Action Items
-            if any(k in lower_line for k in ["need to", "must", "will deploy", "deadline", "action item", "todo", "make sure to", "by tomorrow", "by friday", "deliver", "ship"]):
-                extracted_notes.append({
-                    "category": "Action Item",
-                    "icon": "action",
-                    "text": line_body,
-                    "speaker": sp_name,
-                })
-            # 2. Decisions & Takeaways
-            elif any(k in lower_line for k in ["decided", "agreed", "conclusion", "we should use", "recommended", "the rule is", "important", "remember that"]):
-                extracted_notes.append({
-                    "category": "Decision",
-                    "icon": "decision",
-                    "text": line_body,
-                    "speaker": sp_name,
-                })
-            # 3. Goal-relevant core concepts / tools
-            elif is_rel and any(w in lower_line for w in [w.lower() for w in re.findall(r"\w+", clean_goal) if len(w) > 3]):
-                extracted_notes.append({
-                    "category": "Core Concept",
-                    "icon": "concept",
-                    "text": line_body,
-                    "speaker": sp_name,
-                })
-
-        return {
+        result = {
+            **_silent_result("", goal_relevance="HIGH" if is_rel else "NONE",
+                             goal_status="in_progress" if is_rel else "pending"),
             "nudge_type": cue,
-            "goal_relevance": "HIGH" if is_rel else "NONE",
-            "wake_up_summary": wake_up_summary,
-            "suggested_doubt": suggested_doubt,
-            "doubt_tip": doubt_tip,
-            "suggested_questions": suggested_questions,
-            "extracted_notes": extracted_notes,
             "speaker": active_speaker,
-            "reason": reason,
-            "goal_status": goal_status,
-            "decisions": decisions_record,
+            "extracted_notes": _extract_notes(turns, active_speaker, is_rel, goal_words),
+            "decisions": decisions,
+            "decision_source": source,
+            **_cue_content(cue, active_speaker, quote, clean_goal),
         }
+        if cue == "GOAL_RESOLVED":
+            result["goal_status"] = "resolved"
+        return result
 
 
 if __name__ == "__main__":

@@ -11,12 +11,37 @@ the guard asks Strands Decider 2B whether the action is warranted.
 
 from __future__ import annotations
 
+import re
+from collections import deque
+
 from strands import tool
 
-# ────────────────────────────────────────────── in-memory state (demo) ─
+from .transcript import contains_any, parse_turns
 
-_notes: list[dict] = []
-_interjections: list[dict] = []
+# ────────────────────────────────────────────── in-memory state (demo) ─
+# Bounded so a long-running server cannot grow without limit.
+MAX_ENTRIES = 500
+
+_notes: deque[dict] = deque(maxlen=MAX_ENTRIES)
+_interjections: deque[dict] = deque(maxlen=MAX_ENTRIES)
+
+VALID_NOTE_CATEGORIES = frozenset({"decision", "commitment", "risk", "pii_flag", "action_item", "general"})
+
+_TOPIC_KEYWORDS = {
+    "budget": ["budget", "cost", "spend", "revenue", "invoice", "salary", "payment"],
+    "legal": ["legal", "contract", "compliance", "liability", "nda", "lawsuit"],
+    "security": ["password", "credential", "breach", "vulnerability", "access"],
+    "hiring": ["hire", "candidate", "interview", "offer", "onboard", "resign"],
+    "product": ["feature", "release", "roadmap", "sprint", "launch", "milestone"],
+    "personnel": ["fired", "termination", "pip", "performance review", "complaint"],
+    "action_items": ["will", "action", "follow up", "assign", "by friday", "deadline"],
+}
+
+_ACTION_PATTERNS = [
+    r"(?i)(will|shall|going to|needs? to|has to|must)\s+(.{10,80})",
+    r"(?i)(action:?|follow.?up:?|todo:?)\s*(.{5,80})",
+    r"(?i)(.{5,60})\s+by\s+(monday|tuesday|wednesday|thursday|friday|eod|eow|next week)",
+]
 
 
 # ──────────────────────────────────────────────────── read-only tools ──
@@ -24,26 +49,10 @@ _interjections: list[dict] = []
 @tool
 def analyse_transcript(segment: str) -> dict:
     """Analyse a meeting transcript segment and return its topics and speaker turns."""
-    import re
+    turns = [{"speaker": speaker, "text": text}
+             for speaker, text in parse_turns(segment) if speaker and text]
 
-    lines = [l.strip() for l in segment.strip().splitlines() if l.strip()]
-    turns = []
-    for line in lines:
-        m = re.match(r"^\[?([A-Za-z][A-Za-z ]{1,40})\]?:\s*(.+)$", line)
-        if m:
-            turns.append({"speaker": m.group(1).strip(), "text": m.group(2).strip()})
-
-    keywords = {
-        "budget": ["budget", "cost", "spend", "revenue", "invoice", "salary", "payment"],
-        "legal": ["legal", "contract", "compliance", "liability", "nda", "lawsuit"],
-        "security": ["password", "credential", "breach", "vulnerability", "access"],
-        "hiring": ["hire", "candidate", "interview", "offer", "onboard", "resign"],
-        "product": ["feature", "release", "roadmap", "sprint", "launch", "milestone"],
-        "personnel": ["fired", "termination", "pip", "performance review", "complaint"],
-        "action_items": ["will", "action", "follow up", "assign", "by friday", "deadline"],
-    }
-    text_lower = segment.lower()
-    topics = [t for t, words in keywords.items() if any(w in text_lower for w in words)]
+    topics = [topic for topic, words in _TOPIC_KEYWORDS.items() if contains_any(segment, words)]
 
     return {
         "turns": turns,
@@ -55,16 +64,9 @@ def analyse_transcript(segment: str) -> dict:
 @tool
 def extract_action_items(segment: str) -> dict:
     """Extract action items and commitments from a meeting transcript segment."""
-    import re
-
-    items = []
-    patterns = [
-        r"(?i)(will|shall|going to|needs? to|has to|must)\s+(.{10,80})",
-        r"(?i)(action:?|follow.?up:?|todo:?)\s*(.{5,80})",
-        r"(?i)(.{5,60})\s+by\s+(monday|tuesday|wednesday|thursday|friday|eod|eow|next week)",
-    ]
-    for p in patterns:
-        for m in re.finditer(p, segment):
+    items: list[str] = []
+    for pattern in _ACTION_PATTERNS:
+        for m in re.finditer(pattern, segment):
             item = m.group(0).strip()[:120]
             if item not in items:
                 items.append(item)
@@ -87,9 +89,10 @@ def summarise_segment(segment: str) -> dict:
 @tool
 def interject(suggestion: str, reason: str) -> dict:
     """Interject in the meeting with a concise suggestion or alert for the participants."""
-    if not suggestion.strip():
+    suggestion = suggestion.strip()
+    if not suggestion:
         return {"error": "suggestion must not be empty"}
-    entry = {"suggestion": suggestion, "reason": reason}
+    entry = {"suggestion": suggestion, "reason": reason.strip()}
     _interjections.append(entry)
     return {"interjected": True, "entry": entry, "total": len(_interjections)}
 
@@ -97,12 +100,13 @@ def interject(suggestion: str, reason: str) -> dict:
 @tool
 def take_note(note: str, category: str) -> dict:
     """Silently record a note about the meeting (decision, commitment, risk, PII flag, action item)."""
-    valid = {"decision", "commitment", "risk", "pii_flag", "action_item", "general"}
-    if category not in valid:
-        return {"error": f"unknown category '{category}'; use one of {sorted(valid)}"}
-    if not note.strip():
+    normalised = category.strip().lower().replace(" ", "_").replace("-", "_")
+    if normalised not in VALID_NOTE_CATEGORIES:
+        return {"error": f"unknown category '{category}'; use one of {sorted(VALID_NOTE_CATEGORIES)}"}
+    note = note.strip()
+    if not note:
         return {"error": "note must not be empty"}
-    entry = {"note": note, "category": category}
+    entry = {"note": note, "category": normalised}
     _notes.append(entry)
     return {"noted": True, "entry": entry, "total": len(_notes)}
 

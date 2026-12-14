@@ -21,6 +21,18 @@
 
 "use strict";
 
+/**
+ * Escape untrusted text (captions, speaker names, LLM output) before it is
+ * interpolated into an HTML template string.
+ * @param {*} value
+ * @returns {string}
+ */
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
 // ── State ─────────────────────────────────────────────────────────────
 let capturing = true;
 let observer = null;
@@ -1243,11 +1255,11 @@ function renderNotesList() {
     return `
       <div class="mc-note-item">
         <div class="mc-note-tag ${catClass}">
-          <span>${icon} ${n.category || 'Note'}</span>
-          <span>${n.time || ''}</span>
+          <span>${esc(icon)} ${esc(n.category || 'Note')}</span>
+          <span>${esc(n.time || '')}</span>
         </div>
-        <div style="color:#f1f5f9;line-height:1.45;">${n.text}</div>
-        ${n.speaker ? `<div style="font-size:10.5px;color:#94a3b8;margin-top:4px;">— ${n.speaker}</div>` : ''}
+        <div style="color:#f1f5f9;line-height:1.45;">${esc(n.text)}</div>
+        ${n.speaker ? `<div style="font-size:10.5px;color:#94a3b8;margin-top:4px;">— ${esc(n.speaker)}</div>` : ''}
       </div>
     `;
   }).join("");
@@ -1272,8 +1284,8 @@ function renderTranscriptList() {
 
   container.innerHTML = sessionTranscript.slice(-45).map(t => `
     <div class="mc-transcript-item">
-      <span class="mc-transcript-time">[${t.time}]</span>
-      <span>${t.text}</span>
+      <span class="mc-transcript-time">[${esc(t.time)}]</span>
+      <span>${esc(t.text)}</span>
     </div>
   `).join("");
 
@@ -1322,10 +1334,10 @@ function renderActiveCard(record) {
           <span>⚡ CONTEXT ALERT (Wake Up!)</span>
         </div>
         <div class="mc-card-summary">
-          <strong>${speaker}</strong> is discussing your topic:
-          <div style="margin-top:6px;font-weight:500;">${summary}</div>
+          <strong>${esc(speaker)}</strong> is discussing your topic:
+          <div style="margin-top:6px;font-weight:500;">${esc(summary)}</div>
         </div>
-        ${reason ? `<div style="font-size:11.5px;color:#cbd5e1;margin-bottom:8px;">💡 ${reason}</div>` : ""}
+        ${reason ? `<div style="font-size:11.5px;color:#cbd5e1;margin-bottom:8px;">💡 ${esc(reason)}</div>` : ""}
         <div class="mc-btn-row">
           <button class="mc-btn-sm dock-now" id="mc-btn-dismiss-alert">❮ Tuck Aside</button>
         </div>
@@ -1351,10 +1363,10 @@ function renderActiveCard(record) {
           <span>🎤 ASK YOUR QUESTION NOW</span>
         </div>
         <div class="mc-card-summary">
-          <strong>${speaker}</strong> just paused or opened the floor.
+          <strong>${esc(speaker)}</strong> just paused or opened the floor.
         </div>
-        <div class="mc-doubt-tip">💡 ${doubtTip.replace(/^💡\s*/, "")}</div>
-        <div class="mc-doubt-quote" id="mc-doubt-text">"${doubt || `Could you clarify how this connects to ${currentGoal}?`}"</div>
+        <div class="mc-doubt-tip">💡 ${esc(doubtTip.replace(/^💡\s*/, ""))}</div>
+        <div class="mc-doubt-quote" id="mc-doubt-text">"${esc(doubt || `Could you clarify how this connects to ${currentGoal}?`)}"</div>
         <div class="mc-btn-row">
           <button class="mc-btn-sm primary" id="mc-btn-copy-doubt">📋 Copy Question</button>
           <button class="mc-btn-sm" id="mc-btn-paste-chat">💬 Paste to Meet Chat</button>
@@ -1365,7 +1377,7 @@ function renderActiveCard(record) {
           <div style="margin-top:10px;font-size:11.5px;color:#94a3b8;font-weight:600;">Alternative questions:</div>
           <div style="display:flex;flex-direction:column;gap:5px;margin-top:5px;">
             ${questions.map(q => `
-              <div class="mc-btn-sm mc-alt-q" style="font-size:11.5px;cursor:pointer;" title="Click to use this question">${q}</div>
+              <div class="mc-btn-sm mc-alt-q" style="font-size:11.5px;cursor:pointer;" title="Click to use this question">${esc(q)}</div>
             `).join("")}
           </div>
         ` : ''}
@@ -1383,7 +1395,7 @@ function renderActiveCard(record) {
           <span>🎉 GOAL ADDRESSED</span>
         </div>
         <div class="mc-card-summary">
-          ${summary || "Your meeting goal appears to have been answered in this discussion."}
+          ${esc(summary || "Your meeting goal appears to have been answered in this discussion.")}
         </div>
         <div class="mc-btn-row">
           <button class="mc-btn-sm dock-now" id="mc-btn-dismiss-alert">❮ Tuck Aside</button>
@@ -1402,7 +1414,7 @@ function renderActiveCard(record) {
           <span>👂 Monitoring Meeting</span>
         </div>
         <div class="mc-card-summary" style="color:#94a3b8;">
-          ${summary || (currentGoal ? `Listening quietly for: "${currentGoal}". Conversation is currently routine.` : "Monitoring live speech.")}
+          ${esc(summary || (currentGoal ? `Listening quietly for: "${currentGoal}". Conversation is currently routine.` : "Monitoring live speech."))}
         </div>
       </div>
     `;
@@ -1619,124 +1631,23 @@ function finalizeLiveUtterance() {
   commitLine(speaker, text);
 }
 
-// ── Instant In-Meeting Speech Evaluator (0ms latency) ───────────────
+// ── Instant In-Page Speech Evaluator (shared heuristics, 0ms latency) ─
+// Gives an immediate cue while the backend decision is in flight. The backend result
+// replaces this card when it arrives. Logic lives in heuristics.js (shared with the
+// service worker). With no goal set it stays quiet.
 function evaluateInPageSpeech(text, speaker) {
-  if (!text) return;
-  const normText = text.toLowerCase();
-  const effectiveGoal = (currentGoal && currentGoal.trim()) ? currentGoal : "Track project deadline, deliverables and schedule";
-  const normGoal = effectiveGoal.toLowerCase();
+  if (!text || !currentGoal || !currentGoal.trim()) return;
+  const result = HushHeuristics.evaluate(text, currentGoal);
 
-  const stopWords = new Set([
-    "the", "a", "an", "is", "are", "was", "were", "in", "on", "at", "to", "for", "of", "with",
-    "by", "from", "and", "or", "but", "so", "as", "if", "when", "how", "what", "which", "who",
-    "whom", "this", "that", "these", "those", "my", "your", "our", "their", "his", "her", "its",
-    "i", "you", "we", "they", "it", "me", "us", "them", "be", "been", "being", "have", "has", "had",
-    "do", "does", "did", "can", "could", "should", "would", "will", "shall", "may", "might", "must",
-    "about", "please", "since", "hello", "good", "morning", "afternoon", "students", "team"
-  ]);
-
-  const goalWords = normGoal
-    .replace(/[^\w\s]/g, " ")
-    .split(/\s+/)
-    .filter(w => w.length > 2 && !stopWords.has(w));
-
-  const priorityTriggers = [
-    "deadline", "submission", "submit", "due date", "due by", "tomorrow", "tonight", "end of day",
-    "hackathon", "project", "presentation", "demo", "review", "deliverable", "milestone",
-    "blocker", "critical", "important", "urgent", "must do", "action item", "todo",
-    "full stack", "react", "frontend", "backend", "api", "database", "deploy", "merge", "pr", "schedule"
-  ];
-
-  const doubtTriggers = [
-    "?", "any question", "any questions", "any doubt", "any doubts", "what do you think",
-    "does anyone", "who wants to", "anyone have", "any thoughts", "feedback", "make sense",
-    "is that clear", "shall we", "do you agree", "any concerns"
-  ];
-
-  const resolutionTriggers = [
-    "approved", "agreed", "resolved", "completed", "done", "all set", "finalized"
-  ];
-
-  const matchedGoalWord = goalWords.find(w => normText.includes(w));
-  const matchedTrigger = priorityTriggers.find(t => normText.includes(t));
-  const isDoubt = doubtTriggers.some(d => normText.includes(d));
-  const isResolved = resolutionTriggers.some(r => normText.includes(r));
-
-  const actionIndicators = [
-    "deadline", "submit", "submission", "tomorrow", "today", "must", "need to",
-    "will deliver", "assigned", "action item", "presentation", "demo", "finish", "complete", "schedule"
-  ];
-  const shouldExtractNote = actionIndicators.some(ai => normText.includes(ai));
-
-  if (isDoubt) {
-    const topic = matchedGoalWord || matchedTrigger || "the project timeline and criteria";
-    const note = {
-      category: "Question Window",
-      icon: "doubt",
-      text: text,
-      speaker: speaker || "Speaker",
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
-    if (!sessionNotes.some(n => n.text === text)) {
-      sessionNotes.push(note);
+  for (const n of result.extracted_notes || []) {
+    if (!sessionNotes.some(existing => existing.text === n.text)) {
+      sessionNotes.push({ ...n, speaker: speaker || n.speaker });
       renderNotesList();
     }
-
-    renderActiveCard({
-      nudge_type: "ASK_DOUBT",
-      goal_relevance: matchedGoalWord ? "HIGH" : "MEDIUM",
-      speaker: speaker || "Speaker",
-      wake_up_summary: `Discussion window open: "${text}"`,
-      suggested_doubt: `Could you clarify the submission timeline and deliverables regarding ${topic}?`,
-      doubt_tip: "Speaker invited questions or paused. Unmute now to clarify your questions!",
-      suggested_questions: [
-        `Could you elaborate on the deadline and submission criteria?`,
-        `What are the immediate blockers or deliverables we should address?`,
-        `Is there any specific documentation needed for this demo?`
-      ],
-      reason: "Open Discussion Window: Questions or feedback invited.",
-      goal_status: "in_progress",
-    });
-    return;
   }
 
-  if (matchedGoalWord || matchedTrigger) {
-    const topic = matchedGoalWord || matchedTrigger;
-    if (shouldExtractNote) {
-      const note = {
-        category: "Action Item",
-        icon: "action",
-        text: text,
-        speaker: speaker || "Speaker",
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-      if (!sessionNotes.some(n => n.text === text)) {
-        sessionNotes.push(note);
-        renderNotesList();
-      }
-    }
-
-    renderActiveCard({
-      nudge_type: "FOCUS_ALERT",
-      goal_relevance: "HIGH",
-      speaker: speaker || "Speaker",
-      wake_up_summary: `The speaker just mentioned key topic "${topic}": "${text}"`,
-      reason: `Context Alert: '${topic}' matches your active meeting goal or key priorities!`,
-      goal_status: "in_progress",
-    });
-    return;
-  }
-
-  if (isResolved && (matchedGoalWord || matchedTrigger)) {
-    renderActiveCard({
-      nudge_type: "GOAL_RESOLVED",
-      goal_relevance: "HIGH",
-      speaker: speaker || "Speaker",
-      wake_up_summary: `Goal item addressed: "${text}"`,
-      reason: "Discussion indicates key milestone has been finalized or agreed upon.",
-      goal_status: "resolved",
-    });
-    return;
+  if (result.nudge_type !== "STAY_SILENT") {
+    renderActiveCard({ ...result, speaker: speaker || result.speaker });
   }
 }
 

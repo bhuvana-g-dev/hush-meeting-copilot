@@ -19,6 +19,18 @@ const notesCount = document.getElementById("notes-count");
 
 const DEFAULT_URL = "https://hush-meeting-copilot.onrender.com";
 
+/**
+ * Escape untrusted text (captions, speaker names, LLM output) before it is
+ * interpolated into an HTML template string.
+ * @param {*} value
+ * @returns {string}
+ */
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
 let currentGoal = "";
 let currentNotes = [];
 let currentTranscript = [];
@@ -90,12 +102,38 @@ document.querySelectorAll(".chip").forEach((chip) => {
 });
 
 // Save backend URL
-btnSaveUrl.addEventListener("click", () => {
-  const url = backendInput.value.trim() || DEFAULT_URL;
-  chrome.runtime.sendMessage({ type: "HUSH_SET_BACKEND", url }, () => {
-    btnSaveUrl.textContent = "Saved";
-    setTimeout(() => { btnSaveUrl.textContent = "Save URL"; }, 1500);
-  });
+function flashSaveButton(label) {
+  btnSaveUrl.textContent = label;
+  setTimeout(() => { btnSaveUrl.textContent = "Save URL"; }, 1800);
+}
+
+btnSaveUrl.addEventListener("click", async () => {
+  const raw = backendInput.value.trim() || DEFAULT_URL;
+
+  let parsed;
+  try {
+    parsed = new URL(raw);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new Error("bad protocol");
+  } catch (e) {
+    flashSaveButton("Invalid URL");
+    return;
+  }
+
+  // Hosts outside the manifest's fixed list need the user's explicit permission.
+  // This must run directly inside the click handler (a user gesture).
+  const origin = `${parsed.origin}/*`;
+  const alreadyGranted = await chrome.permissions.contains({ origins: [origin] });
+  if (!alreadyGranted) {
+    const granted = await chrome.permissions.request({ origins: [origin] }).catch(() => false);
+    if (!granted) {
+      flashSaveButton("Permission denied");
+      return;
+    }
+  }
+
+  const url = parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  backendInput.value = url;
+  chrome.runtime.sendMessage({ type: "HUSH_SET_BACKEND", url }, () => flashSaveButton("Saved"));
 });
 
 // Export handler
@@ -161,11 +199,11 @@ function renderNotes() {
     return `
       <div class="note-item">
         <div class="note-tag ${catClass}">
-          <span>${icon} ${n.category || 'Note'}</span>
-          <span>${n.time || ''}</span>
+          <span>${esc(icon)} ${esc(n.category || 'Note')}</span>
+          <span>${esc(n.time || '')}</span>
         </div>
-        <div style="line-height:1.4;">${n.text}</div>
-        ${n.speaker ? `<div style="font-size:10px;color:var(--ink2);margin-top:3px;">— ${n.speaker}</div>` : ''}
+        <div style="line-height:1.4;">${esc(n.text)}</div>
+        ${n.speaker ? `<div style="font-size:10px;color:var(--ink2);margin-top:3px;">— ${esc(n.speaker)}</div>` : ''}
       </div>
     `;
   }).join("");
@@ -184,8 +222,8 @@ function renderTranscript() {
 
   transcriptContainer.innerHTML = currentTranscript.slice(-40).map(t => `
     <div class="transcript-item">
-      <span style="color:var(--ink3);font-family:monospace;margin-right:4px;">[${t.time}]</span>
-      <span>${t.text}</span>
+      <span style="color:var(--ink3);font-family:monospace;margin-right:4px;">[${esc(t.time)}]</span>
+      <span>${esc(t.text)}</span>
     </div>
   `).join("");
 }
@@ -245,18 +283,18 @@ function renderRecord(rec, prepend = false) {
     card.innerHTML = `
       <div class="card-hdr" style="color:var(--accent);">⚡ CONTEXT ALERT (Wake Up)</div>
       <div class="card-text">
-        <strong>${speaker}</strong> is discussing your topic:
-        <div style="margin-top:4px;">${summary}</div>
+        <strong>${esc(speaker)}</strong> is discussing your topic:
+        <div style="margin-top:4px;">${esc(summary)}</div>
       </div>
-      ${reason ? `<div style="font-size:11px;color:var(--ink3);">${reason}</div>` : ""}
+      ${reason ? `<div style="font-size:11px;color:var(--ink3);">${esc(reason)}</div>` : ""}
     `;
   } else if (nudge === "ASK_DOUBT") {
     card.className = "card ask-doubt";
     card.innerHTML = `
       <div class="card-hdr" style="color:var(--green);">🎤 ASK YOUR QUESTION NOW</div>
-      <div class="card-text"><strong>${speaker}</strong> paused or opened the floor.</div>
-      <div class="doubt-tip">${doubtTip}</div>
-      <div class="quote-box">"${doubt}"</div>
+      <div class="card-text"><strong>${esc(speaker)}</strong> paused or opened the floor.</div>
+      <div class="doubt-tip">${esc(doubtTip)}</div>
+      <div class="quote-box">"${esc(doubt)}"</div>
       <button class="btn-action green btn-copy-card">📋 Copy Question</button>
     `;
     const copyBtn = card.querySelector(".btn-copy-card");
@@ -271,13 +309,13 @@ function renderRecord(rec, prepend = false) {
     card.className = "card goal-resolved";
     card.innerHTML = `
       <div class="card-hdr" style="color:var(--primary);">🎉 GOAL ADDRESSED</div>
-      <div class="card-text">${summary || "Topic resolved in meeting."}</div>
+      <div class="card-text">${esc(summary || "Topic resolved in meeting.")}</div>
     `;
   } else {
     card.className = "card";
     card.innerHTML = `
       <div class="card-hdr" style="color:var(--ink3);">👂 Routine Discussion</div>
-      <div class="card-text" style="color:var(--ink2);">${summary}</div>
+      <div class="card-text" style="color:var(--ink2);">${esc(summary)}</div>
     `;
   }
 
