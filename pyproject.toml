@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hush"
+version = "0.1.0"
+description = "A local, private meeting wingman that floats over Google Meet."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "faster-whisper>=1.0",
+    "numpy>=1.26",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+hush = "hush.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["hush*"]
+
+[tool.setuptools.package-data]
+hush = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

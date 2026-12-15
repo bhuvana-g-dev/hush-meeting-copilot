@@ -1,9 +1,9 @@
-Strands Decider hackathon kit
-Copyright 2026 AWS User Group Madurai and contributors
+Hush
+Copyright 2026 Hush contributors
 
-This product includes software developed by the AWS User Group Madurai community
-(the decider_kit library, demo UI, video and article tooling, and Kiro steering, skills and hooks).
+Hush began as an entry for the Strands Decider hackathon run by AWS User Group Madurai, using the
+community kit published for it (Apache-2.0). That kit and the original Chrome extension are kept
+on the `hackathon-final` branch and are not part of this version.
 
-It uses Strands Decider (https://github.com/strands-labs/strands-decider, Apache-2.0) and the
-Strands Agents SDK (https://github.com/strands-agents/sdk-python, Apache-2.0). Model weights are
-downloaded from Hugging Face under their own licences (StrandsAgents/strands-decider-2B-*, Apache-2.0).
+This product uses faster-whisper (MIT), FastAPI (MIT) and Uvicorn (BSD-3-Clause). Speech model
+weights are downloaded on first run from Hugging Face under their own licences.

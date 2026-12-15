@@ -1,108 +1,99 @@
-# Hush: AI Meeting Copilot & In-Meeting Wingman
+# Hush
 
-**An intelligent in-meeting personal AI wingman for Google Meet powered by Strands Decider 2B.**  
-It listens to live meeting speech, keeps track of your personal meeting aims/goals, wakes you up when your key topic is discussed, suggests well-timed doubt questions to overcome hesitation, captures structured notes automatically, and neatly tucks itself aside so it never disturbs your call.
+A quiet wingman for Google Meet. Open one page, press Start, and a small window floats over your
+meeting. It listens, keeps notes, and nudges you only when something matters to you. It runs
+entirely on your computer: no cloud, no account, no API keys, nothing to install in your browser.
 
----
+## What it does
 
-## 🔗 Quick Links for Judges & Reviewers
+You tell Hush what you care about ("deadline, budget") and your name. While the meeting runs, the
+floating widget shows:
 
-- 🌐 **Live Deployed Backend:** [https://hush-meeting-copilot.onrender.com](https://hush-meeting-copilot.onrender.com)
-- 💻 **GitHub Repository:** [https://github.com/bhuvana-g-dev/hush-meeting-copilot](https://github.com/bhuvana-g-dev/hush-meeting-copilot)
-- 📦 **Download Chrome Extension (Ready-to-Use Zip):** [Download hush-chrome-extension.zip](https://github.com/bhuvana-g-dev/hush-meeting-copilot/raw/main/hush-chrome-extension.zip)
+| Nudge | When it appears |
+|---|---|
+| **Someone mentioned you** | Your name is spoken, with a flag when it sounds like a question to you |
+| **The floor is open on your topic** | A question or invitation to comment touches your topic, with a suggested question to ask |
+| **Your topic looks settled** | A decision is announced about something you care about |
+| **Sensitive topic** | Legal, money, people, security or confidential subjects come up |
+| **Your topic came up** | A plain mention of something on your list |
 
----
+It also keeps a live transcript and collects action items, decisions and sensitive moments. When
+you end the meeting you get Markdown notes to copy or download.
 
-## ⚡ 2-Minute Quick Start (Try It Live in Google Meet!)
+Hush is silent by design. A chime would play through your speakers and be sent into the call.
 
-No Python, command-line, or API key configuration is required to test! The extension is pre-configured to connect to our production Render backend.
+## Quick start
 
-1. **Download & Extract Extension:**
-   - Download [`hush-chrome-extension.zip`](https://github.com/bhuvana-g-dev/hush-meeting-copilot/raw/main/hush-chrome-extension.zip) and unzip it into a folder.
-2. **Load into Google Chrome:**
-   - Open `chrome://extensions` in Chrome.
-   - Enable **Developer mode** (top-right toggle).
-   - Click **Load unpacked** and select the unzipped `chrome-extension/` directory.
-3. **Experience it in Google Meet:**
-   - Join any call on [Google Meet](https://meet.google.com).
-   - Turn on **Captions (`CC`)** at the bottom of Google Meet.
-   - Hush AI Copilot appears seamlessly on the right edge!
+You need Python 3.10 or newer and Chrome or Edge.
 
----
-
-## 🌟 Key Features
-
-### 1. 🫸 Edge-Docking & Auto-Peek Mode ("Zero Meeting Disturbance")
-- **Tucks aside:** Sits quietly on the right screen edge (`🎯 HUSH AI ❮`) taking only 36px so it never blocks video tiles or presentations.
-- **Listens from aside:** Continuously listens to Google Meet captions in real time.
-- **Auto Slide-Out:** When your topic is discussed or when questions are invited, it chimes and slides out smoothly into view!
-- **Auto Slide-In:** Includes an auto-hide countdown with hover protection (stays open while your mouse is over it, slides back in when you're done).
-- **Size Toggle (`↔️ Size`):** Switch between Standard (450px), Large (530px), and Compact (380px) with one click.
-
-### 2. ⚡ Zone-Out Recovery & Focus Alert
-- Long 1-2 hour lectures and meetings often lead to zoning out.
-- Set any goal (e.g. *"Learn Full Stack Development"*, *"Review Project Roadmap"*, *"Interview Prep"*).
-- When the speaker talks about your goal, Hush rings a gentle audio chime and presents an instant **1-sentence catch-up summary** of what was just said so you can re-engage immediately.
-
-### 3. 🎤 Hesitation-Buster Doubt Suggestions
-- Many attendees hesitate to speak up or formulate questions on the spot.
-- When the speaker pauses or opens the floor, Hush detects the opportune moment and crafts 1-3 sharp, contextual questions.
-- **Confidence Booster Tip:** Gives real-time encouraging tips to ask right away.
-- **1-Click "💬 Paste to Meet Chat":** Automatically opens Google Meet's chat drawer and pastes the question into the message box!
-
-### 4. 📝 Live Auto-Notes Tab
-- Automatically extracts and categorizes information as people speak:
-  - ⚡ **Core Concepts & Tech:** Key architectural terms, definitions, and tools.
-  - 📌 **Action Items:** Deadlines, tasks, and commitments.
-  - 💡 **Decisions:** Concluded choices and team agreements.
-  - ✍️ **Manual Notes:** Attendee can type their own quick notes anytime.
-
-### 5. 📜 Live Transcript & 1-Click Markdown Export
-- Full chronological transcript with timestamps `[HH:MM:SS]` and speaker attribution.
-- **📥 Export Button:** 1-click download of a structured Markdown summary (`meeting-summary-YYYY-MM-DD.md`) containing your goal, categorized notes, and the full transcript!
-
----
-
-## 🧠 Decision Architecture (Strands Decider 2B)
-
-Hush uses **Strands Decider 2B** at the core of its decision pipeline:
-1. **Relevance Gate:** Determines if live transcript turns are relevant to the user's personal goal (`#wingman`).
-2. **Cue Policy:** Selects `FOCUS_ALERT`, `ASK_DOUBT`, `GOAL_RESOLVED`, or `STAY_SILENT` in the same Decider call as the relevance gate.
-   Measured on the hosted decider (12 labelled cases, `submission/bench/results.md`): 75.0% accuracy, p50 latency 3248 ms per decision. The extension shows an instant keyword-based cue while the backend decision is in flight.
-3. **Calibrated Action:** If routine conversation is detected, Hush stays silent so the attendee is never interrupted unnecessarily.
-
----
-
-## 🛠️ Local Development & Backend Setup
-
-To run the backend locally instead of using the Render cloud:
-
-```bash
-# Clone the repository
-git clone https://github.com/bhuvana-g-dev/hush-meeting-copilot.git
-cd hush-meeting-copilot
-
-# Set up virtual environment
+```powershell
 python -m venv .venv
-.\.venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Run the full test suite (offline, no API keys needed)
-python run_tests.py
-
-# Start local server
-python -m uvicorn demo.server:app --port 8501
+.venv\Scripts\activate
+pip install -e .
+python -m hush
 ```
 
----
+Open <http://localhost:8765>, then:
 
-## 📋 Hackathon Submission Details
+1. Join your meeting in another tab.
+2. Fill in your topics and name, and press **Start Hush**.
+3. Choose the Meet tab and tick **Also share tab audio**.
+4. Hush floats over the meeting. Press **End meeting** (or stop sharing) for your notes.
 
-- **Event:** Strands Decider Hackathon (AWS User Group Madurai)
-- **Decision Pattern:** `#guardrails` / `#wingman`
-- **Agent Core / Backend:** Strands Decider 2B + FastAPI
-- **Frontend / In-Meeting HUD:** Chrome Extension (Manifest V3) for Google Meet
-- **Repository:** [https://github.com/bhuvana-g-dev/hush-meeting-copilot](https://github.com/bhuvana-g-dev/hush-meeting-copilot)
-- **Live Demo URL:** [https://hush-meeting-copilot.onrender.com](https://hush-meeting-copilot.onrender.com)
+The first run downloads the speech model (about 150 MB for `base`). After that it works offline.
+
+## Settings
+
+Environment variables or command-line flags:
+
+| Setting | Flag | Default | Notes |
+|---|---|---|---|
+| `HUSH_PORT` | `--port` | `8765` | |
+| `HUSH_WHISPER_MODEL` | `--whisper-model` | `base` | `tiny` is faster, `small` is more accurate |
+| `HUSH_WHISPER_LANGUAGE` | | auto-detect | for example `en` or `ta` |
+| `HUSH_OLLAMA_MODEL` | `--ollama-model` | off | for example `qwen2.5:3b` |
+| `HUSH_OLLAMA_URL` | | `http://localhost:11434` | |
+
+With [Ollama](https://ollama.com) running and a model set, Hush writes better suggested questions
+and an end-of-meeting summary. Without it, Hush uses its built-in rules and everything else works
+the same.
+
+## How it works
+
+```
+Meet tab ──audio──▶ Hush tab ──16 kHz PCM, WebSocket──▶ local server
+                      │                                     │ pause detection
+                      │                                     │ faster-whisper (CPU)
+                      │◀─── transcript, nudges, notes ──────┤ coach (rules) ─▶ optional Ollama
+                      ▼
+            floating window (Document Picture-in-Picture)
+```
+
+- `hush/stt.py` cuts the audio into utterances at pauses and transcribes each with faster-whisper.
+- `hush/coach.py` decides whether to nudge and which notes to keep. It is deterministic and tested.
+- `hush/llm.py` is the optional Ollama helper. Any failure falls back to the rule-based text.
+- `hush/server.py` runs one meeting per WebSocket and refuses connections from other websites.
+- `hush/static/` is the whole interface, with no build step.
+
+## Limits
+
+- **Other people's voices only.** Tab audio contains the other participants, not your microphone.
+- **No speaker names.** Whisper does not say who is talking.
+- **Chrome or Edge on desktop.** Other browsers cannot float a window over another tab.
+- **Delay.** A sentence appears a second or two after the speaker pauses, more on slow CPUs.
+- **Rules, not understanding.** The coach matches words and phrases. It is a good prompt, not a judge.
+
+## Development
+
+```powershell
+pip install -e ".[dev]"
+pytest
+```
+
+## History
+
+Hush began as an entry for the AWS User Group Madurai Strands Decider hackathon, as a Chrome
+extension backed by a hosted service. That version is preserved on the `hackathon-final` branch
+(tag `hackathon-submission`). This version replaces it with a local-only app.
+
+Licensed under Apache-2.0. See `LICENSE` and `NOTICE`.

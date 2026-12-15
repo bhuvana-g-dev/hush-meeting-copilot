@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hush</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <header class="brand">
+      <h1>Hush</h1>
+      <p>A quiet wingman for your Google Meet. Everything runs on this computer.</p>
+    </header>
+
+    <section id="setup" class="card">
+      <label>What do you care about in this meeting?
+        <input id="goal" maxlength="300" autocomplete="off"
+               placeholder="e.g. deadline, budget, my pull request">
+      </label>
+      <label>Your name <span class="hint">(Hush alerts you when someone says it)</span>
+        <input id="name" maxlength="80" autocomplete="off" placeholder="e.g. Bhuvana">
+      </label>
+      <button id="start" class="primary">Start Hush</button>
+      <ol class="steps">
+        <li>Join your meeting in another tab.</li>
+        <li>Press <b>Start Hush</b> and choose that Meet tab.</li>
+        <li>Tick <b>Also share tab audio</b>, then share.</li>
+        <li>A small Hush window floats over your meeting.</li>
+      </ol>
+      <p id="error" class="error" role="alert" hidden></p>
+      <p id="compat" class="hint" hidden></p>
+    </section>
+
+    <section id="stage" class="card" hidden>
+      <p id="floating-note" hidden>Hush is floating over your meeting. Switch to your Meet tab.</p>
+      <div id="widget-slot"></div>
+      <div class="row">
+        <button id="float" hidden>Float over Meet</button>
+        <button id="end" class="danger">End meeting</button>
+      </div>
+      <details>
+        <summary>Try without audio</summary>
+        <form id="try" class="row">
+          <input id="try-text" maxlength="2000" placeholder="Type a sentence someone said">
+          <button>Send</button>
+        </form>
+      </details>
+    </section>
+
+    <section id="summary" class="card" hidden>
+      <h2>Meeting notes</h2>
+      <pre id="notes-md"></pre>
+      <div class="row">
+        <button id="copy">Copy</button>
+        <button id="download">Download</button>
+        <button id="again" class="primary">New meeting</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- The widget is built once and moved between this page and the floating window. -->
+  <template id="widget-template">
+    <div id="widget" class="widget">
+      <div class="w-head">
+        <span id="dot" class="dot"></span>
+        <strong>Hush</strong>
+        <span id="w-goal" class="chip" hidden></span>
+        <span id="w-status" class="muted"></span>
+      </div>
+      <div id="nudge" class="nudge" hidden>
+        <div id="n-title" class="n-title"></div>
+        <div id="n-detail" class="n-detail"></div>
+        <div id="n-question" class="n-question" hidden></div>
+        <div class="n-actions">
+          <button id="n-copy" hidden>Copy question</button>
+          <button id="n-dismiss">Dismiss</button>
+        </div>
+      </div>
+      <p id="w-quiet" class="muted">Listening. I will only speak up when it matters.</p>
+      <h3>Notes</h3>
+      <ul id="w-notes" class="notes"></ul>
+      <h3>Live transcript</h3>
+      <div id="w-lines" class="lines"></div>
+    </div>
+  </template>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
